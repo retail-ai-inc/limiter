@@ -1,0 +1,99 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: api
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: bean-limiter
+  namespace: api
+data:
+  env.json: |
+    {"listenAddress":":9090","adminAddress":":9091","rate":100,"burst":20}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bean-limiter
+  namespace: api
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: bean-limiter
+  template:
+    metadata:
+      labels:
+        app: bean-limiter
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 15
+      containers:
+        - name: limiter
+          image: limiter:local # Replace with your built/pushed image.
+          args: ["-config", "/etc/limiter/env.json"]
+          ports:
+            - name: limiter
+              containerPort: 9090
+            - name: admin
+              containerPort: 9091
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: admin
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+          volumeMounts:
+            - name: config
+              mountPath: /etc/limiter
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: bean-limiter
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bean-limiter
+  namespace: api
+spec:
+  selector:
+    app: bean-limiter
+  ports:
+    - name: limiter
+      port: 9090
+      targetPort: limiter
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: bean-gateway
+  namespace: api
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: limiter-discovery
+  namespace: api
+rules:
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gateway-limiter-discovery
+  namespace: api
+subjects:
+  - kind: ServiceAccount
+    name: bean-gateway
+    namespace: api
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: limiter-discovery
