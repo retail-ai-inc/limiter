@@ -14,6 +14,9 @@ import (
 type Config struct {
 	Type    string   `json:"type"`
 	Targets []string `json:"targets"`
+	// Timeout is the SDK's per-check decision budget, not an API watch timeout.
+	// It accepts Go duration strings; empty uses 5ms.
+	Timeout string `json:"timeout,omitempty"`
 }
 type Node struct {
 	ID  string

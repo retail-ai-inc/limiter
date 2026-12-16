@@ -31,7 +31,7 @@ Build with `docker build -t limiter:local .`. [examples/k8s.yaml](examples/k8s.y
 ## SDK and discovery
 
 ```sh
-go get github.com/retail-ai-inc/limiter@v0.2.1
+go get github.com/retail-ai-inc/limiter@v0.3.0
 ```
 
 Import `github.com/retail-ai-inc/limiter/client` and `github.com/retail-ai-inc/limiter/discovery`.
@@ -40,9 +40,9 @@ Import `github.com/retail-ai-inc/limiter/client` and `github.com/retail-ai-inc/l
 cfg := client.Config{
     Rate: 100,
     Burst: 20,
-    RequestTimeout: "5ms",
     Discovery: discovery.Config{
         Type: "static",
+        Timeout: "5ms",
         Targets: []string{"127.0.0.1:9090"},
     },
 }
@@ -59,7 +59,9 @@ decision, err := lim.Allow(ctx, canonicalClientID)
 
 Reuse one client per API instance, match server/client rate and burst, and close the client after handlers drain. `Decision` contains `Allowed`, `Remaining`, `RetryAfterMs` and `Source` (`remote` or `localFallback`); `Stats()` provides aggregate counters. `Config.On` is an integration flag; `client.New` always creates an active client.
 
-`requestTimeout` is a Go duration string (for example, `"10ms"`) in JSON or `Config.RequestTimeout`. Omitted/empty uses **5 ms** per check, including queueing, batching and network I/O. It must be positive and greater than the batch wait (default 250 µs). Earlier caller deadlines still apply. `WithRequestTimeout` overrides a valid configuration in code.
+`discovery.timeout` is a Go duration string (for example, `"10ms"`), exposed as `Config.Discovery.Timeout` in Go. Omitted/empty uses **5 ms** per check, including queueing, batching and network I/O. It must be positive and greater than the batch wait (default 250 µs). Earlier caller deadlines still apply. `WithRequestTimeout` overrides a valid configuration in code. EndpointSlice API/watch timeouts are separate.
+
+Upgrading from v0.2.1: move `requestTimeout` into `discovery` and rename it to `timeout`; in Go, use `cfg.Discovery.Timeout`.
 
 - **Static:** individual instance addresses (`host:port`, `tcp://` or `tls://`). Every API needs the same membership; changes require restart. Connect directly to owners.
 - **Kubernetes:** `{"type":"k8s","targets":["api/bean-limiter"]}`. Run in-cluster with the example's `bean-gateway` service account and namespace EndpointSlice `get/list/watch` permissions. The Service port must be named `limiter`. The SDK watches ready, nonterminating pod endpoints, retains membership during API outages, and uses fallback before its initial list succeeds.

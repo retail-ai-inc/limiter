@@ -23,13 +23,11 @@ var (
 )
 
 type Config struct {
-	On    bool    `json:"on"`
-	Rate  float64 `json:"rate"`
-	Burst int     `json:"burst"`
-	// RequestTimeout is a Go duration string, such as "10ms". Empty uses 5ms.
-	RequestTimeout string           `json:"requestTimeout,omitempty"`
-	Discovery      discovery.Config `json:"discovery"`
-	LocalFallback  struct {
+	On            bool             `json:"on"`
+	Rate          float64          `json:"rate"`
+	Burst         int              `json:"burst"`
+	Discovery     discovery.Config `json:"discovery"`
+	LocalFallback struct {
 		MaxPossibleReplicas int `json:"maxPossibleReplicas"`
 	} `json:"localFallback"`
 }
@@ -50,14 +48,14 @@ func (c Config) validate() (time.Duration, error) {
 		return 0, errors.New("local fallback rate underflows")
 	}
 	timeout := 5 * time.Millisecond
-	if c.RequestTimeout != "" {
+	if c.Discovery.Timeout != "" {
 		var err error
-		timeout, err = time.ParseDuration(c.RequestTimeout)
+		timeout, err = time.ParseDuration(c.Discovery.Timeout)
 		if err != nil {
-			return 0, fmt.Errorf("invalid requestTimeout: %w", err)
+			return 0, fmt.Errorf("invalid discovery.timeout: %w", err)
 		}
 		if timeout <= 0 {
-			return 0, errors.New("requestTimeout must be positive")
+			return 0, errors.New("discovery.timeout must be positive")
 		}
 	}
 	return timeout, c.Discovery.Validate()
@@ -109,7 +107,7 @@ func WithTLSConfig(c *tls.Config) Option {
 // WithProvider transfers provider lifecycle ownership to the new Client.
 func WithProvider(p discovery.Provider) Option { return func(o *options) { o.provider = p } }
 
-// WithRequestTimeout overrides Config.RequestTimeout (default 5ms) in code.
+// WithRequestTimeout overrides Config.Discovery.Timeout (default 5ms) in code.
 func WithRequestTimeout(d time.Duration) Option { return func(o *options) { o.timeout = d } }
 func WithBatchWait(d time.Duration) Option      { return func(o *options) { o.batchWait = d } }
 

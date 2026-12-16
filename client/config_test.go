@@ -9,7 +9,7 @@ import (
 	"github.com/retail-ai-inc/limiter/internal/testtcp"
 )
 
-func TestRequestTimeoutConfiguration(t *testing.T) {
+func TestDiscoveryTimeoutConfiguration(t *testing.T) {
 	for _, tc := range []struct {
 		name, jsonValue string
 		opts            []Option
@@ -35,12 +35,13 @@ func TestRequestTimeoutConfiguration(t *testing.T) {
 		{name: "option cannot hide invalid config", jsonValue: `"0s"`, opts: []Option{WithRequestTimeout(time.Second)}, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body := `{"rate":100,"burst":20,"discovery":{"type":"static","targets":["127.0.0.1:9090"]},"localFallback":{"maxPossibleReplicas":4}`
+			body := `{"rate":100,"burst":20,"discovery":{"type":"static","targets":["127.0.0.1:9090"]`
 			if tc.jsonValue != "" {
-				body += `,"requestTimeout":` + tc.jsonValue
+				body += `,"timeout":` + tc.jsonValue
 			}
+			body += `},"localFallback":{"maxPossibleReplicas":4}}`
 			var cfg Config
-			if err := json.Unmarshal([]byte(body+`}`), &cfg); err != nil {
+			if err := json.Unmarshal([]byte(body), &cfg); err != nil {
 				if !tc.wantErr {
 					t.Fatal(err)
 				}
@@ -63,7 +64,7 @@ func TestRequestTimeoutConfiguration(t *testing.T) {
 func TestConfiguredBudgetAllowsRemoteDecisionBeyondDefaultWait(t *testing.T) {
 	h, peer := startServer(t, 1000, 100)
 	cfg := configFor(peer.URL)
-	cfg.RequestTimeout = "1s"
+	cfg.Discovery.Timeout = "1s"
 	c, err := New(cfg, WithBatchWait(20*time.Millisecond), WithDialContext(testtcp.DialContext))
 	if err != nil {
 		t.Fatal(err)
