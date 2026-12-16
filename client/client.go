@@ -33,10 +33,11 @@ type Client struct {
 }
 
 func New(cfg Config, opts ...Option) (*Client, error) {
-	if err := cfg.Validate(); err != nil {
+	timeout, err := cfg.validate()
+	if err != nil {
 		return nil, err
 	}
-	o := options{timeout: 5 * time.Millisecond, batchWait: 250 * time.Microsecond, maxEntries: 100_000}
+	o := options{timeout: timeout, batchWait: 250 * time.Microsecond, maxEntries: 100_000}
 	for _, f := range opts {
 		f(&o)
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"time"
 
@@ -22,26 +23,44 @@ var (
 )
 
 type Config struct {
-	On            bool             `json:"on"`
-	Rate          float64          `json:"rate"`
-	Burst         int              `json:"burst"`
-	Discovery     discovery.Config `json:"discovery"`
-	LocalFallback struct {
+	On    bool    `json:"on"`
+	Rate  float64 `json:"rate"`
+	Burst int     `json:"burst"`
+	// RequestTimeout is a Go duration string, such as "10ms". Empty uses 5ms.
+	RequestTimeout string           `json:"requestTimeout,omitempty"`
+	Discovery      discovery.Config `json:"discovery"`
+	LocalFallback  struct {
 		MaxPossibleReplicas int `json:"maxPossibleReplicas"`
 	} `json:"localFallback"`
 }
 
 func (c Config) Validate() error {
+	_, err := c.validate()
+	return err
+}
+
+func (c Config) validate() (time.Duration, error) {
 	if err := bucket.ValidatePolicy(c.Rate, c.Burst); err != nil {
-		return err
+		return 0, err
 	}
 	if c.LocalFallback.MaxPossibleReplicas <= 0 {
-		return errors.New("localFallback.maxPossibleReplicas must be positive")
+		return 0, errors.New("localFallback.maxPossibleReplicas must be positive")
 	}
 	if c.Rate/float64(c.LocalFallback.MaxPossibleReplicas) == 0 {
-		return errors.New("local fallback rate underflows")
+		return 0, errors.New("local fallback rate underflows")
 	}
-	return c.Discovery.Validate()
+	timeout := 5 * time.Millisecond
+	if c.RequestTimeout != "" {
+		var err error
+		timeout, err = time.ParseDuration(c.RequestTimeout)
+		if err != nil {
+			return 0, fmt.Errorf("invalid requestTimeout: %w", err)
+		}
+		if timeout <= 0 {
+			return 0, errors.New("requestTimeout must be positive")
+		}
+	}
+	return timeout, c.Discovery.Validate()
 }
 
 type Source string
@@ -90,7 +109,7 @@ func WithTLSConfig(c *tls.Config) Option {
 // WithProvider transfers provider lifecycle ownership to the new Client.
 func WithProvider(p discovery.Provider) Option { return func(o *options) { o.provider = p } }
 
-// WithRequestTimeout overrides the initial five-millisecond decision budget in code.
+// WithRequestTimeout overrides Config.RequestTimeout (default 5ms) in code.
 func WithRequestTimeout(d time.Duration) Option { return func(o *options) { o.timeout = d } }
 func WithBatchWait(d time.Duration) Option      { return func(o *options) { o.batchWait = d } }
 
