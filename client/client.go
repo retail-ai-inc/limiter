@@ -108,6 +108,10 @@ func (c *Client) Allow(ctx context.Context, id string) (Decision, error) {
 	}
 	// Include discovery and routing without allocating a timer on fallback paths.
 	deadline := time.Now().Add(c.opts.timeout)
+	callerDeadline, hasCallerDeadline := ctx.Deadline()
+	if hasCallerDeadline && callerDeadline.Before(deadline) {
+		deadline = callerDeadline
+	}
 	nodes := c.provider.Snapshot()
 	node, _ := discovery.Owner(id, nodes)
 	// Reconcile even an empty snapshot so removed owners cannot retain sockets.
@@ -121,12 +125,22 @@ func (c *Client) Allow(ctx context.Context, id string) (Decision, error) {
 	if w == nil || w.circuitOpen() {
 		return c.localDecision(ctx, id)
 	}
-	requestCtx, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
-	if requestCtx.Err() != nil {
+	if err := ctx.Err(); err != nil {
+		return Decision{}, err
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		if hasCallerDeadline && !time.Now().Before(callerDeadline) {
+			return Decision{}, context.DeadlineExceeded
+		}
 		return c.localDecision(ctx, id)
 	}
-	r := &pending{ctx: requestCtx, id: id, result: make(chan result, 1)}
+	// Keep the original cancellation context and absolute deadline. A private
+	// timer avoids a child context, its Done channel and parent registration for
+	// every check; the batch still uses the original deadlines for socket I/O.
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	r := &pending{ctx: ctx, deadline: deadline, id: id, result: make(chan result, 1)}
 	if w.ctx.Err() != nil {
 		return c.localDecision(ctx, id)
 	}
@@ -145,9 +159,14 @@ func (c *Client) Allow(ctx context.Context, id string) (Decision, error) {
 	var out result
 	select {
 	case out = <-r.result:
-	case <-requestCtx.Done():
+	case <-ctx.Done():
+		return Decision{}, ctx.Err()
+	case <-timer.C:
 		if err := ctx.Err(); err != nil {
 			return Decision{}, err
+		}
+		if hasCallerDeadline && !time.Now().Before(callerDeadline) {
+			return Decision{}, context.DeadlineExceeded
 		}
 		return c.localDecision(ctx, id)
 	}

@@ -15,8 +15,8 @@ import (
 )
 
 type Config struct {
-	ListenAddress  string  `json:"listenAddress"`
-	AdminAddress   string  `json:"adminAddress"`
+	Limiter        string  `json:"limiter"`
+	Admin          string  `json:"admin"`
 	TLSCertFile    string  `json:"tlsCertFile,omitempty"`
 	TLSKeyFile     string  `json:"tlsKeyFile,omitempty"`
 	MaxConnections int     `json:"maxConnections,omitempty"`
@@ -85,7 +85,7 @@ func Listen(cfg Config) (net.Listener, error) {
 		}
 		tlsConfig = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
 	}
-	ln, err := net.Listen("tcp", cfg.ListenAddress)
+	ln, err := net.Listen("tcp", cfg.Limiter)
 	if err != nil {
 		return nil, err
 	}
@@ -209,12 +209,9 @@ func (s *Server) check(body []byte) []byte {
 		return []byte{protocol.StatusInvalid}
 	}
 	s.batches.Add(1)
-	ds := make([]protocol.Decision, len(req.Checks))
-	for i, c := range req.Checks {
-		ds[i], err = s.store.Allow(c.ClientID)
-		if err != nil {
-			return []byte{protocol.StatusUnavailable}
-		}
+	ds, err := s.store.AllowBatch(req.Checks)
+	if err != nil {
+		return []byte{protocol.StatusUnavailable}
 	}
 	out, err := protocol.EncodeDecisions(ds)
 	if err != nil {

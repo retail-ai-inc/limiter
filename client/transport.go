@@ -20,6 +20,26 @@ type pooledConn struct {
 	idleSince time.Time
 }
 
+// An expired local budget before I/O says nothing about the owner's health.
+var errUnsentDeadline = errors.New("deadline expired before socket I/O")
+var errOwnerUnavailable = errors.New("owner rejected check as unavailable")
+
+func unsentContextError(ctx context.Context) error {
+	err := ctx.Err()
+	if err == nil {
+		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+			err = context.DeadlineExceeded
+		}
+	}
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w: %w: %w", ErrUnavailable, errUnsentDeadline, err)
+	}
+	return fmt.Errorf("%w: %w", ErrUnavailable, err)
+}
+
 // Each owner has eight long-lived sockets and one in-flight batch per socket.
 // A failed or ambiguous exchange is never replayed, even on a fresh socket.
 type connectionPool struct {
@@ -85,7 +105,7 @@ func (p *connectionPool) dial(ctx context.Context) (net.Conn, error) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed || ctx.Err() != nil {
+	if p.closed {
 		socket.Close(c)
 		return nil, ErrUnavailable
 	}
@@ -98,31 +118,37 @@ func (p *connectionPool) exchange(ctx context.Context, op byte, body []byte, val
 	case <-p.done:
 		return ErrUnavailable
 	case <-ctx.Done():
-		return fmt.Errorf("%w: %w", ErrUnavailable, ctx.Err())
+		return unsentContextError(ctx)
 	}
 	defer func() { <-p.slots }()
 	var slot pooledConn
+	// A request that expires before touching the socket must not evict an
+	// otherwise healthy connection and force the next request to dial again.
+	untouched := true
 	select {
 	case slot = <-p.idle:
 	default:
 	}
 	defer func() {
 		if slot.conn != nil {
-			if err != nil {
+			if err != nil && !untouched {
 				p.discard(slot.conn)
 			} else {
-				slot.idleSince = time.Now()
+				if err == nil {
+					slot.idleSince = time.Now()
+				}
 				p.idle <- slot
 			}
 		}
 	}()
 	select {
 	case <-p.done:
+		untouched = false
 		return ErrUnavailable
 	default:
 	}
-	if ctx.Err() != nil {
-		return fmt.Errorf("%w: %w", ErrUnavailable, ctx.Err())
+	if err := unsentContextError(ctx); err != nil {
+		return err
 	}
 	if slot.conn != nil && time.Since(slot.idleSince) > 55*time.Second {
 		p.discard(slot.conn)
@@ -133,11 +159,16 @@ func (p *connectionPool) exchange(ctx context.Context, op byte, body []byte, val
 		if err != nil {
 			return transportError(err)
 		}
+		slot.idleSince = time.Now()
+	}
+	if err := unsentContextError(ctx); err != nil {
+		return err
 	}
 	deadline, ok := ctx.Deadline()
 	if !ok {
 		return fmt.Errorf("%w: missing deadline", ErrProtocol)
 	}
+	untouched = false
 	if err = slot.conn.SetDeadline(deadline); err != nil {
 		return transportError(err)
 	}
@@ -154,7 +185,7 @@ func (p *connectionPool) exchange(ctx context.Context, op byte, body []byte, val
 	if len(reply.Payload) == 1 {
 		switch reply.Payload[0] {
 		case protocol.StatusUnavailable:
-			return ErrUnavailable
+			return fmt.Errorf("%w: %w", ErrUnavailable, errOwnerUnavailable)
 		case protocol.StatusInvalid:
 			return ErrRejectedRequest
 		}

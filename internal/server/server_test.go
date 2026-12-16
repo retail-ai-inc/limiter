@@ -4,6 +4,8 @@ import (
 	"net"
 	"net/http/httptest"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,6 +56,47 @@ func TestOrderedDecisionsAndRepeatedClients(t *testing.T) {
 	}
 	if s.Stats().Connections != 1 {
 		t.Fatal("did not reuse connection")
+	}
+}
+
+func TestConcurrentBatchesDoNotOverspendQuota(t *testing.T) {
+	s, err := New(Config{Rate: 1e-9, Burst: 37})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	checks := make([]protocol.Check, protocol.MaxBatchItems)
+	for i := range checks {
+		checks[i].ClientID = "hot"
+	}
+	body, err := protocol.EncodeChecks(protocol.Request{Checks: checks})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var accepted atomic.Int64
+	var wg sync.WaitGroup
+	for range 32 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ds, err := protocol.DecodeDecisions(s.check(body), checks)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			for _, d := range ds {
+				if d.Allowed {
+					accepted.Add(1)
+				}
+				if d.Remaining < 0 || (!d.Allowed && d.RetryAfterMs <= 0) {
+					t.Errorf("invalid decision: %+v", d)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if accepted.Load() != 37 {
+		t.Fatalf("accepted %d, want 37", accepted.Load())
 	}
 }
 func TestInvalidBatchHasNoSideEffects(t *testing.T) {
@@ -196,7 +239,7 @@ func TestConnectionCapAndConfiguration(t *testing.T) {
 }
 
 func TestListenValidatesTLSBeforeBinding(t *testing.T) {
-	_, err := Listen(Config{ListenAddress: "invalid-address", TLSCertFile: "missing-certificate", TLSKeyFile: "missing-key"})
+	_, err := Listen(Config{Limiter: "invalid-address", TLSCertFile: "missing-certificate", TLSKeyFile: "missing-key"})
 	if !os.IsNotExist(err) {
 		t.Fatal("listener binding ran before TLS validation", err)
 	}

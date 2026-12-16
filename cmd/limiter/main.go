@@ -35,16 +35,16 @@ func run() error {
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return errors.New("expected one configuration object")
 	}
-	if cfg.ListenAddress == "" {
-		cfg.ListenAddress = ":9090"
+	if cfg.Limiter == "" {
+		cfg.Limiter = ":9090"
 	}
 	handler, err := server.New(cfg)
 	if err != nil {
 		return err
 	}
 	defer handler.Close()
-	if cfg.AdminAddress == "" {
-		cfg.AdminAddress = ":9091"
+	if cfg.Admin == "" {
+		cfg.Admin = ":9091"
 	}
 	// Bind and validate both listeners before exposing readiness or starting
 	// goroutines. Startup failure must release the other listener as well.
@@ -53,12 +53,12 @@ func run() error {
 		return err
 	}
 	defer data.Close()
-	admin, err := net.Listen("tcp", cfg.AdminAddress)
+	admin, err := net.Listen("tcp", cfg.Admin)
 	if err != nil {
 		return err
 	}
 	defer admin.Close()
-	srv := server.HTTPServer(cfg.AdminAddress, handler)
+	srv := server.HTTPServer(cfg.Admin, handler)
 	defer srv.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

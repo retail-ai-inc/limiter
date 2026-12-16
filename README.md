@@ -1,6 +1,6 @@
 # limiter
 
-Go rate-limit server and SDK using persistent TCP and binary protocol v1. Each client ID has a token bucket on one owner, selected by rendezvous hashing. The SDK batches checks and uses conservative local fallback when the owner is unavailable.
+Rate-limit server and Go SDK using persistent TCP and binary protocol v1. Rendezvous hashing assigns each canonical client ID to one owner's in-memory token bucket. The SDK batches checks and uses conservative local fallback during availability failures.
 
 ## Run
 
@@ -11,27 +11,27 @@ make build
 ./bin/limiter -config env.json
 ```
 
-Server configuration:
-
 ```json
 {
-  "listenAddress": ":9090",
-  "adminAddress": ":9091",
+  "limiter": ":9090",
+  "admin": ":9091",
   "rate": 100,
   "burst": 20
 }
 ```
 
-`rate` is tokens per second per client ID. `burst` is the maximum accumulated tokens. Both must be positive, and rate must be finite. Every check consumes one token when available. Unknown server configuration fields are rejected.
+Each admitted check consumes one token. `rate` is tokens/second per client ID; `burst` is the maximum balance. Both must be positive and rate finite. Unknown configuration fields are rejected.
 
-TCP checks use port 9090. HTTP health probes use port 9091: `GET /healthz` for liveness and `GET /readyz` for readiness. SIGINT/SIGTERM stops checks, closes connections, and joins handlers before closing storage.
+Upgrading from v0.1.0: rename `listenAddress` to `limiter` and `adminAddress` to `admin`. The TCP protocol remains v1.
 
-Build a container with `docker build -t limiter:local .`. [examples/k8s.yaml](examples/k8s.yaml) provides the Deployment, Service, and discovery RBAC. Assign the `bean-gateway` service account to your gateway Deployment. Kubernetes discovery uses the Service port named `limiter`; probes use the separate `admin` container port.
+TCP checks use port 9090; HTTP probes use port 9091 (`/healthz`, `/readyz`). SIGINT/SIGTERM stops checks and joins handlers before closing storage.
 
-## SDK
+Build with `docker build -t limiter:local .`. [examples/k8s.yaml](examples/k8s.yaml) includes the Deployment, Service and discovery RBAC; replace the image before deploying.
+
+## SDK and discovery
 
 ```sh
-go get github.com/retail-ai-inc/limiter@v0.1.0
+go get github.com/retail-ai-inc/limiter@v0.2.0
 ```
 
 Import `github.com/retail-ai-inc/limiter/client` and `github.com/retail-ai-inc/limiter/discovery`.
@@ -45,7 +45,7 @@ cfg := client.Config{
         Targets: []string{"127.0.0.1:9090"},
     },
 }
-cfg.LocalFallback.MaxPossibleReplicas = 20
+cfg.LocalFallback.MaxPossibleReplicas = 20 // Maximum simultaneous API/SDK instances.
 
 lim, err := client.New(cfg)
 if err != nil {
@@ -56,50 +56,47 @@ defer lim.Close()
 decision, err := lim.Allow(ctx, canonicalClientID)
 ```
 
-Reuse one SDK client per gateway instance. Use matching rate/burst settings on server and gateways. `Decision` contains `Allowed`, `Remaining`, `RetryAfterMs`, and `Source` (`remote` or `localFallback`). `Stats()` provides aggregate decisions, denials, and errors. Close the SDK after application handlers drain. `Config.On` is an integration flag; calling `client.New` always constructs an active client.
+Reuse one client per API instance, match server/client rate and burst, and close the client after handlers drain. `Decision` contains `Allowed`, `Remaining`, `RetryAfterMs` and `Source` (`remote` or `localFallback`); `Stats()` provides aggregate counters. `Config.On` is an integration flag; `client.New` always creates an active client.
 
-Static targets are individual instance addresses, using `host:port`, `tcp://host:port`, or `tls://host:port`. Use the same membership in every gateway, without a load balancer between SDK and owners. Static membership changes require a client restart.
+- **Static:** individual instance addresses (`host:port`, `tcp://` or `tls://`). Every API needs the same membership; changes require restart. Connect directly to owners.
+- **Kubernetes:** `{"type":"k8s","targets":["api/bean-limiter"]}`. Run in-cluster with the example's `bean-gateway` service account and namespace EndpointSlice `get/list/watch` permissions. The Service port must be named `limiter`. The SDK watches ready, nonterminating pod endpoints, retains membership during API outages, and uses fallback before its initial list succeeds.
 
-For Kubernetes, set discovery to `{"type":"k8s","targets":["api/bean-limiter"]}`. The SDK watches EndpointSlices, ignores unready/terminating endpoints, and retains the last good membership during API outages. Before the initial list completes, checks use fallback. Kubernetes discovery publishes plain TCP endpoints.
+Kubernetes discovery uses plain TCP. Use trusted private networking and access controls; the server has no caller authentication. For static TLS, configure server `tlsCertFile`/`tlsKeyFile` and `tls://` targets. The SDK verifies certificates and hostnames; `client.WithTLSConfig` supplies custom trust.
 
-## Limits and fallback
+## Defaults and failure behavior
 
-| Default | Value |
+| Setting | Default |
 |---|---:|
 | Decision budget, including queueing | 5 ms |
 | Batch wait / maximum checks | 250 µs / 128 |
-| Pending checks / pooled connections per owner | 4,096 / 8 |
+| Pending checks / connections per owner | 4,096 / 8 |
 | Server connections / concurrent batches | 4,096 / 256 |
 | Server / local bucket capacity | 1,000,000 / 100,000 |
 
-Connections open only as concurrency requires; sequential traffic reuses one socket. Each connection has one outstanding batch. Three consecutive availability failures open the owner's circuit; non-consuming binary pings restore remote checks. Failed or ambiguous exchanges discard the socket and are never automatically replayed, since tokens may already have been consumed.
+Connections are reused with one outstanding batch per socket. Availability failures trigger circuit breaking and nonconsuming recovery probes. Failed or ambiguous checks are never replayed: the owner may already have consumed tokens.
 
-During availability failures, the local refill rate is `rate / localFallback.maxPossibleReplicas`, with a burst of one token per client ID per SDK. Include all simultaneous SDK instances and rolling-update overlap in that replica bound. Normal quota denials, malformed responses, rejected requests, and caller cancellation do not grant fallback permission. Capacity exhaustion returns an error instead of evicting active buckets.
+Fallback refills at `rate / localFallback.maxPossibleReplicas`, with burst one per ID per SDK. Set that bound to all simultaneous **API/SDK instances**, including rolling-update overlap. Quota denials, malformed replies, rejected requests and caller cancellation do not grant fallback permission. Local bucket capacity exhaustion returns an error.
 
-Buckets are in memory, without replication or durable counters. Restart, changed ownership, inconsistent membership, and mixed remote/fallback operation can over-admit. This is a token bucket, not a strict global or rolling-window guarantee.
+Buckets have no replication or persistence. Restarts, ownership changes, inconsistent membership and mixed remote/fallback operation can over-admit; this does not provide a strict global quota guarantee.
 
-## TLS and configuration options
+Server `maxConnections` overrides its connection cap. SDK options include `WithRequestTimeout`, `WithBatchWait`, `WithFallbackCapacity`, `WithProvider` and `WithDialContext`. The SDK owns supplied providers/connections; custom dialers must honor cancellation.
 
-For static TLS targets, set `tlsCertFile` and `tlsKeyFile` on the server and use `tls://` addresses. The SDK verifies certificates and hostnames with system roots by default. `client.WithTLSConfig` supplies custom trust. Plain TCP requires a trusted private network with access controls; the server has no built-in caller authentication.
+## Protocol v1
 
-Server `maxConnections` overrides the connection cap. SDK options include `WithRequestTimeout`, `WithBatchWait`, `WithFallbackCapacity`, `WithProvider`, and `WithDialContext`. The SDK owns supplied providers and connections. Custom dialers must honor context cancellation. Keep server and SDK protocol versions compatible during deployment.
-
-## Binary protocol v1
-
-All integers are big endian. Every frame has an eight-byte header:
+Integers are big endian. Frames have an eight-byte header:
 
 | Field | Bytes | Value |
 |---|---:|---|
 | Magic | 2 | ASCII `LM` |
 | Version | 1 | `1` |
-| Operation | 1 | Check `0x01`, ping `0x02`, check reply `0x81`, ping reply `0x82` |
-| Payload length | 4 | Excludes header, capped by the v1 schema and a 1 MiB outer limit |
+| Operation | 1 | Check `0x01`, ping `0x02`, replies `0x81`/`0x82` |
+| Payload length | 4 | Excludes header; schema limits and a 1 MiB outer cap apply |
 
-A check payload is a `uint16` count followed by identities encoded as `uint16` byte length and UTF-8 bytes. Batches contain 1–128 checks; IDs must be nonblank and at most 256 bytes. Repeated IDs are separate checks. The complete batch is validated before token consumption.
+Checks contain a `uint16` count (1–128), then each UTF-8 identity as `uint16` byte length plus bytes (nonblank, at most 256 bytes). Repeated IDs consume separate tokens; the entire request is validated first.
 
-A successful check reply contains status `0`, a `uint16` count, then each echoed identity, a one-byte allowed flag, `uint64` remaining tokens, and `uint64` retry delay in milliseconds. Decisions follow request order. Allowed decisions have zero retry delay; denials have a positive delay. Error payloads contain only status `1` (invalid request) or `2` (unavailable). Ping has an empty request payload and a one-byte response status.
+Successful replies contain status `0`, a `uint16` count, and ordered entries: echoed identity, one-byte allowed flag, `uint64` remaining, `uint64` retry milliseconds. Allowed entries have zero retry delay; denials have a positive delay. Error replies contain only status `1` (invalid) or `2` (unavailable). Ping requests are empty; replies contain a status byte.
 
-Unsupported versions and malformed headers close the connection. There is no version downgrade, replay, or transactional rollback after partial batch consumption.
+Unsupported versions or malformed headers close the connection. There is no downgrade, replay or rollback of partially consumed batches. Keep server and SDK versions compatible.
 
 ## Development
 
@@ -107,11 +104,7 @@ Unsupported versions and malformed headers close the connection. There is no ver
 make test
 make vet
 make bench
-```
-
-Tests include protocol fuzz seeds, TLS, failure recovery, lifecycle, discovery, and shared quotas. For real loopback TCP benchmarks:
-
-```sh
+# Optional loopback TCP benchmark:
 LIMITER_BENCH_TCP=1 go test -run '^$' -bench '^BenchmarkSDKTCP$' -benchmem ./client
 ```
 

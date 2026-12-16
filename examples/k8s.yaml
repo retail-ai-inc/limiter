@@ -10,7 +10,7 @@ metadata:
   namespace: api
 data:
   env.json: |
-    {"listenAddress":":9090","adminAddress":":9091","rate":100,"burst":20}
+    {"limiter":":9090","admin":":9091","rate":100,"burst":20}
 ---
 apiVersion: apps/v1
 kind: Deployment

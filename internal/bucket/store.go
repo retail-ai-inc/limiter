@@ -99,12 +99,72 @@ func (s *Store) allow(id string, fixedTime time.Time) (protocol.Decision, error)
 	if now.IsZero() {
 		now = time.Now()
 	}
+	b, err := s.entryLocked(id, now)
+	if err != nil {
+		return protocol.Decision{}, err
+	}
+	return s.decideLocked(id, b, now), nil
+}
+
+// AllowBatch preserves request order and amortizes locking and lookup for runs
+// of the same identity. It holds only one stripe at a time, for at most 128 checks.
+// Like repeated Allow calls, an error does not roll back earlier admissions.
+func (s *Store) AllowBatch(checks []protocol.Check) ([]protocol.Decision, error) {
+	return s.allowBatch(checks, time.Time{})
+}
+
+func (s *Store) allowBatch(checks []protocol.Check, fixedTime time.Time) ([]protocol.Decision, error) {
+	if len(checks) < 1 || len(checks) > protocol.MaxBatchItems {
+		return nil, protocol.ErrFrame
+	}
+	// Validate the entire batch before consuming any tokens.
+	for i, c := range checks {
+		if (i == 0 || c.ClientID != checks[i-1].ClientID) && !protocol.ValidClientID(c.ClientID) {
+			return nil, protocol.ErrFrame
+		}
+	}
+	ds := make([]protocol.Decision, len(checks))
+	for start := 0; start < len(checks); {
+		id := checks[start].ClientID
+		end := start + 1
+		for end < len(checks) && checks[end].ClientID == id {
+			end++
+		}
+		mu := &s.stripes[hash(id)%uint64(len(s.stripes))]
+		mu.Lock()
+		if s.closed.Load() {
+			mu.Unlock()
+			return nil, ErrClosed
+		}
+		now := fixedTime
+		if now.IsZero() {
+			now = time.Now()
+		}
+		b, err := s.entryLocked(id, now)
+		if err != nil {
+			mu.Unlock()
+			return nil, err
+		}
+		for i := start; i < end; i++ {
+			if i > start && fixedTime.IsZero() {
+				now = time.Now()
+			}
+			ds[i] = s.decideLocked(id, b, now)
+		}
+		mu.Unlock()
+		start = end
+	}
+	return ds, nil
+}
+
+// Caller holds the identity's stripe through lookup and all entry mutations.
+func (s *Store) entryLocked(id string, now time.Time) (*entry, error) {
 	b, ok := s.entries.Get(id)
 	if !ok {
 		for {
 			n := s.count.Load()
 			if n >= int64(s.cfg.MaxEntries) {
-				return protocol.Decision{}, ErrCapacity
+				return nil, ErrCapacity
 			}
 			if s.count.CompareAndSwap(n, n+1) {
 				break
@@ -114,6 +174,10 @@ func (s *Store) allow(id string, fixedTime time.Time) (protocol.Decision, error)
 		// Creation, mutation and deletion all hold the same stripe: never GetOrCompute.
 		s.entries.Set(id, b)
 	}
+	return b, nil
+}
+
+func (s *Store) decideLocked(id string, b *entry, now time.Time) protocol.Decision {
 	if elapsed := now.Sub(b.updated).Seconds(); elapsed > 0 {
 		b.tokens = math.Min(float64(s.cfg.Burst), b.tokens+elapsed*s.cfg.Rate)
 		b.updated = now
@@ -135,7 +199,7 @@ func (s *Store) allow(id string, fixedTime time.Time) (protocol.Decision, error)
 		}
 	}
 	d.Remaining = int(math.Floor(b.tokens))
-	return d, nil
+	return d
 }
 
 func (s *Store) cleanup(now time.Time) {
