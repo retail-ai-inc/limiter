@@ -113,4 +113,13 @@ make bench
 LIMITER_BENCH_TCP=1 go test -run '^$' -bench '^BenchmarkSDKTCP$' -benchmem ./client
 ```
 
+## Contributing
+
+We encourage all contributions to this repository! Please fork the repository or open an issue, make changes, and submit a pull request.
+Note: All interactions here should conform to the [Code of Conduct](https://github.com/retail-ai-inc/sync/blob/main/CODE_OF_CONDUCT.md).
+
+## Give a Star! ⭐
+
+If you like or are using this project, please give it a **star**. Thanks!
+
 License: [MIT](LICENSE).
