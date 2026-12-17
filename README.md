@@ -1,6 +1,6 @@
 # limiter
 
-Rate-limit server and Go SDK using persistent TCP and binary protocol v1. Rendezvous hashing assigns each canonical client ID to one owner's in-memory token bucket. The SDK batches checks and uses conservative local fallback during availability failures.
+Rate-limit server and Go SDK using persistent TCP and binary protocol v1. Rendezvous hashing assigns each canonical client ID to one owner's in-memory token bucket. The SDK batches checks and falls back to a conservative local mode during availability failures.
 
 ## Run
 
@@ -26,7 +26,7 @@ Upgrading from v0.1.0: rename `listenAddress` to `limiter` and `adminAddress` to
 
 TCP checks use port 9090; HTTP probes use port 9091 (`/healthz`, `/readyz`). SIGINT/SIGTERM stops checks and joins handlers before closing storage.
 
-Build with `docker build -t limiter:local .`. [examples/k8s.yaml](examples/k8s.yaml) includes the Deployment, Service and discovery RBAC; replace the image before deploying.
+Build with `docker build -t limiter:local .`. [examples/k8s.yaml](examples/k8s.yaml) includes the Deployment, Service, and discovery RBAC; replace the image before deploying.
 
 ## SDK and discovery
 
@@ -63,7 +63,7 @@ Reuse one client per API instance, match server/client rate and burst, and close
 
 Upgrading from v0.2.1: move `requestTimeout` into `discovery` and rename it to `timeout`; in Go, use `cfg.Discovery.Timeout`.
 
-- **Static:** individual instance addresses (`host:port`, `tcp://` or `tls://`). Every API needs the same membership; changes require restart. Connect directly to owners.
+- **Static:** individual instance addresses (`host:port`, `tcp://` or `tls://`). Every API needs the same membership; changes require a restart. Connect directly to owners.
 - **Kubernetes:** `{"type":"k8s","targets":["api/bean-limiter"]}`. Run in-cluster with the example's `bean-gateway` service account and namespace EndpointSlice `get/list/watch` permissions. The Service port must be named `limiter`. The SDK watches ready, nonterminating pod endpoints, retains membership during API outages, and uses fallback before its initial list succeeds.
 
 Kubernetes discovery uses plain TCP. Use trusted private networking and access controls; the server has no caller authentication. For static TLS, configure server `tlsCertFile`/`tlsKeyFile` and `tls://` targets. The SDK verifies certificates and hostnames; `client.WithTLSConfig` supplies custom trust.
@@ -78,9 +78,9 @@ Kubernetes discovery uses plain TCP. Use trusted private networking and access c
 | Server connections / concurrent batches | 4,096 / 256 |
 | Server / local bucket capacity | 1,000,000 / 100,000 |
 
-Connections are reused with one outstanding batch per socket. Availability failures trigger circuit breaking and nonconsuming recovery probes. Failed or ambiguous checks are never replayed: the owner may already have consumed tokens.
+Connections reuse one outstanding batch per socket. Availability failures trigger circuit breaking and non-consuming recovery probes. Failed or ambiguous checks are never replayed: the owner may already have consumed tokens.
 
-Fallback refills at `rate / localFallback.maxPossibleReplicas`, with burst one per ID per SDK. Set that bound to all simultaneous **API/SDK instances**, including rolling-update overlap. Quota denials, malformed replies, rejected requests and caller cancellation do not grant fallback permission. Local bucket capacity exhaustion returns an error.
+Fallback refills at `rate / localFallback.maxPossibleReplicas`, with a burst of one per ID per SDK. Set that bound to all simultaneous **API/SDK instances**, including rolling-update overlap. Quota denials, malformed replies, rejected requests and caller cancellation do not grant fallback permission. Local bucket capacity exhaustion returns an error.
 
 Buckets have no replication or persistence. Restarts, ownership changes, inconsistent membership and mixed remote/fallback operation can over-admit; this does not provide a strict global quota guarantee.
 
@@ -88,7 +88,7 @@ Server `maxConnections` overrides its connection cap. SDK options include `WithR
 
 ## Protocol v1
 
-Integers are big endian. Frames have an eight-byte header:
+Integers are big-endian. Frames have an eight-byte header:
 
 | Field | Bytes | Value |
 |---|---:|---|
@@ -101,7 +101,7 @@ Checks contain a `uint16` count (1–128), then each UTF-8 identity as `uint16` 
 
 Successful replies contain status `0`, a `uint16` count, and ordered entries: echoed identity, one-byte allowed flag, `uint64` remaining, `uint64` retry milliseconds. Allowed entries have zero retry delay; denials have a positive delay. Error replies contain only status `1` (invalid) or `2` (unavailable). Ping requests are empty; replies contain a status byte.
 
-Unsupported versions or malformed headers close the connection. There is no downgrade, replay or rollback of partially consumed batches. Keep server and SDK versions compatible.
+Unsupported versions or malformed headers close the connection. There is no downgrade, replay, or rollback of partially consumed batches. Keep server and SDK versions compatible.
 
 ## Development
 
